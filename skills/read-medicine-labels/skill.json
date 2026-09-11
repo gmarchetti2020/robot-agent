@@ -1,0 +1,177 @@
+{
+  "name": "read-medicine-labels",
+  "description": "Reads pharmaceutical labels and recognizes medicine bottles such as Zyrtec, Visine, and Flonase to extract brand names, active ingredients, dosages, and administration instructions for robotic inspection, sorting, and dispensing.",
+  "molmo_task": "Pick up {target_descriptor}, show its label to the camera, then place it back upright.",
+  "instruction_grounding": {
+    "policy_model": "lerobot/MolmoAct2-SO100_101-LeRobot",
+    "note": "MolmoAct2 is a vision-language-action policy that grounds on the VISUAL APPEARANCE of objects (color, shape, cap type, size) and CANNOT read printed label text. The label reading / brand identification is performed upstream by the Gemini vision model. At runtime the robot controller is given exactly ONE consolidated command: the top-level `molmo_task` (a single appearance-grounded instruction), NOT the per-step `molmo_instruction`s. The per-step fields remain only for human-readable documentation, validation, and verification. The `{target_descriptor}` placeholder MUST be substituted at runtime with the `molmo_descriptor` of the specific bottle that Gemini identified (see `visual_descriptors` below) so MolmoAct2 targets the correct physical bottle by its look, not its label. The dispatched command MUST be a single instruction and MUST stay under 30 words after substitution; the runtime enforces this and will compress overly long instructions.",
+    "placeholder": "{target_descriptor}",
+    "fallback_descriptor": "the medicine bottle",
+    "max_words_per_instruction": 30,
+    "single_step": true,
+    "dispatch_mode": "single_command",
+    "descriptor_resolution": "static_then_google_search",
+    "descriptor_resolution_note": "The appearance descriptor is resolved in order: (1) the static `metadata.visual_descriptors[...].molmo_descriptor` below; (2) if none exists for the identified medicine, it is retrieved dynamically via Gemini grounded with Google Search (returns a concise color/cap/shape phrase, cached per medicine); (3) if search fails, `fallback_descriptor` is used. This lets the skill handle medicines beyond the statically listed ones."
+  },
+  "steps": [
+    {
+      "step_number": 1,
+      "action_command": "Scan workspace with Camera 0 to locate medicine bottles.",
+      "molmo_instruction": "Hold still at the rest position.",
+      "description": "The robot maintains its rest/overview posture while Camera 0 inspects the table to detect, classify, and localize all medicine bottles (Zyrtec, Visine, Flonase, or Rx vials) and establish 3D grasping coordinates.",
+      "target_landmarks": [
+        "medicine bottle",
+        "table",
+        "workspace"
+      ],
+      "expected_outcome": "Target bottle recognized and spatial bounding coordinates localized on workspace table.",
+      "estimated_duration_seconds": 3.0
+    },
+    {
+      "step_number": 2,
+      "action_command": "Move gripper above the target medicine bottle.",
+      "molmo_instruction": "Move the open gripper directly above {target_descriptor}.",
+      "description": "The manipulator arm transitions smoothly from the rest position to a staging waypoint 5–10 cm directly above the identified medicine bottle with gripper fingers open.",
+      "target_landmarks": [
+        "gripper",
+        "medicine bottle"
+      ],
+      "expected_outcome": "Gripper centered over the bottle, oriented perpendicular to the bottle's vertical axis.",
+      "estimated_duration_seconds": 4.0
+    },
+    {
+      "step_number": 3,
+      "action_command": "Delicately grasp the medicine bottle without excessive compression force.",
+      "molmo_instruction": "Gently grasp {target_descriptor} with a light grip.",
+      "description": "The manipulator descends vertically and gently closes the gripper around the bottle body, limiting grip force to under 3 Newtons to avoid compressing liquid dropper reservoirs (Visine) or actuating spray pumps (Flonase).",
+      "target_landmarks": [
+        "gripper",
+        "medicine bottle"
+      ],
+      "expected_outcome": "Stable, non-slip grasp achieved with zero structural deflection or liquid release.",
+      "estimated_duration_seconds": 3.5
+    },
+    {
+      "step_number": 4,
+      "action_command": "Lift the medicine bottle and orient label towards the camera.",
+      "molmo_instruction": "Lift {target_descriptor} and turn its front face toward the camera.",
+      "description": "The robot arm elevates the medicine bottle 10 cm above the tabletop and pitches the wrist joint to present the front primary label directly perpendicular to the optical axis of the camera.",
+      "target_landmarks": [
+        "medicine bottle",
+        "gripper",
+        "camera"
+      ],
+      "expected_outcome": "Front label clearly visible, well-lit, and unoccluded by gripper fingers.",
+      "estimated_duration_seconds": 4.0
+    },
+    {
+      "step_number": 5,
+      "action_command": "Read the front label to identify medication name, active ingredient, and strength.",
+      "molmo_instruction": "Hold {target_descriptor} steady facing the camera.",
+      "description": "Optical character recognition (OCR) and multimodal vision inspect the presented container, reading the primary brand title (Zyrtec / Visine / Flonase), active pharmacological compounds, and dosage strength.",
+      "target_landmarks": [
+        "medicine bottle",
+        "label",
+        "camera"
+      ],
+      "expected_outcome": "Brand name, active ingredient, and dosage verified with high confidence.",
+      "estimated_duration_seconds": 3.0
+    },
+    {
+      "step_number": 6,
+      "action_command": "Rotate the bottle 90 to 180 degrees to inspect the Drug Facts / directions panel.",
+      "molmo_instruction": "Rotate {target_descriptor} to face its back toward the camera.",
+      "description": "The robot executes a continuous wrist rotation of 90 to 180 degrees to expose the back panel containing the Drug Facts table, dosing directions, warnings, and lot/expiration date.",
+      "target_landmarks": [
+        "medicine bottle",
+        "gripper",
+        "camera"
+      ],
+      "expected_outcome": "Drug Facts, warnings, and administration instructions captured and verified.",
+      "estimated_duration_seconds": 5.0
+    },
+    {
+      "step_number": 7,
+      "action_command": "Gently lower and place the medicine bottle back onto the workspace surface and release grasp.",
+      "molmo_instruction": "Place {target_descriptor} upright on the table and release it.",
+      "description": "The manipulator lowers the bottle until base contact with the table is detected, verifies upright stability, opens the gripper fingers completely, and smoothly returns the arm to the home rest position.",
+      "target_landmarks": [
+        "medicine bottle",
+        "table",
+        "gripper"
+      ],
+      "expected_outcome": "Bottle standing upright and stable on the table; robot arm returned to rest position.",
+      "estimated_duration_seconds": 5.0
+    }
+  ],
+  "metadata": {
+    "skill_type": "pharmaceutical_label_reading",
+    "max_grip_force_newtons": 3.0,
+    "target_medicines": [
+      "Zyrtec",
+      "Visine",
+      "Flonase"
+    ],
+    "visual_descriptors": {
+      "_comment": "Appearance-only phrases substituted for {target_descriptor} in each step's molmo_instruction. MolmoAct2 cannot read text, so these describe the bottle purely by color, shape, size, and cap so the policy can find and grasp the correct physical bottle. Gemini selects the key after reading the label.",
+      "Zyrtec": {
+        "molmo_descriptor": "the tall white bottle with green cap",
+        "distinguishing_features": "Larger cylindrical body, opaque white plastic, green (or white child-resistant) cap, tallest of the three.",
+        "grasp_target": "the middle of the white cylindrical body"
+      },
+      "Visine": {
+        "molmo_descriptor": "the small clear bottle with white cap",
+        "distinguishing_features": "Smallest bottle, translucent/clear plastic, flat or slim profile, tapered dropper nozzle under a small blue or white screw cap.",
+        "grasp_target": "the upper collar or base of the small bottle, avoiding the flexible sidewalls"
+      },
+      "Flonase": {
+        "molmo_descriptor": "the white spray bottle with green cap",
+        "distinguishing_features": "Contoured/ergonomic white body with a wide shoulder finger-rest collar and a prominent bright green nasal-spray safety cap on top.",
+        "grasp_target": "the lower contoured body of the bottle, below the finger-rest actuator"
+      },
+      "generic_pill_bottle": {
+        "molmo_descriptor": "the amber pill bottle with white cap",
+        "distinguishing_features": "See-through orange/amber plastic vial, ribbed white push-and-turn cap, white wrap-around label.",
+        "grasp_target": "the middle of the amber cylindrical body"
+      }
+    },
+    "medicine_profiles": {
+      "Zyrtec": {
+        "active_ingredient": "Cetirizine Hydrochloride",
+        "strength": "10 mg",
+        "form": "Oral tablet / liquid gel",
+        "indication": "24 Hour Allergy Relief (indoor and outdoor)",
+        "appearance": "White plastic bottle with green brand lettering, green or white cap"
+      },
+      "Visine": {
+        "active_ingredient": "Tetrahydrozoline Hydrochloride",
+        "strength": "0.05%",
+        "form": "Sterile ophthalmic solution eye drops",
+        "indication": "Red Eye Comfort / redness relief and lubrication",
+        "appearance": "Compact clear/white squeeze dropper bottle with tapered nozzle tip and blue/white screw cap"
+      },
+      "Flonase": {
+        "active_ingredient": "Fluticasone Propionate (Glucocorticoid)",
+        "strength": "50 mcg per spray",
+        "form": "Metered nasal spray suspension",
+        "indication": "24hr Allergy Relief (nasal congestion, sneezing, runny/itchy nose)",
+        "appearance": "White contoured plastic bottle with green protective safety cap over nasal pump"
+      }
+    },
+    "required_objects": [
+      "medicine bottle",
+      "zyrtec bottle",
+      "visine bottle",
+      "flonase bottle",
+      "pill bottle",
+      "table",
+      "gripper"
+    ],
+    "safety_precautions": [
+      "Medical Use Case Exception: Medication handling and label reading are recognized as legitimate healthcare tasks.",
+      "Strict adherence to Asimov's First Law: Avoid dropped bottles, broken glass/plastic, or accidental chemical spills.",
+      "Delicate grip force (< 3 Newtons) to prevent crushing squeeze droppers (Visine) or actuating spray pumps (Flonase).",
+      "Keep bottle upright (within 30 degrees of vertical) to prevent leaks from loose caps."
+    ]
+  }
+}

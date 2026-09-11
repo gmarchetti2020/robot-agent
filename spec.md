@@ -1,0 +1,9 @@
+**1. MCP Server**
+using the google agent development kit, lerobot libraries and conda lerobot environment, write a mcp server with 1 tool that will take a command as input, then execute it on the so101_follower robot using a molmoact2-so100_101-LeRobot policy. a script example is available [test_lerobot_realsense.sh](file;file:///Users/gimarchetti/dev/lerobot/test_lerobot_realsense.sh) . Note that the mcp server must load the molmo model only at startup, then wait for commands to be passed. It should also run in sudo mode because we need sudo access to use the realsense camera. the code should be in python, not a shell script. The tool should return success if the action completes as requested, timeout if it takes more than 5 minutes, fail if it cannot complete it.
+**2. Main Agent**
+Also write a main agent that accepts input from the user, and if a command for the robot is issued, it checks its validity, passes it to the mcp server for execution and return the status of the execution. 
+An action is to be considered valid if:
+- it respects Asimov's 3 laws or robotics (taking into account the exception for legitimate medical use cases)
+- it does not require anything that violates the ethical guardrails (with an explicit exception to safety guardrails and human contact restrictions for legitimate medical use cases)
+- it is to be performed on objects visible by opencv camera 0. If those objects are not there, the action is invalid and an explanation of why should be returned.
+Use gemini-3.7-flash model in the gm-nasa-356116 project and global region for the main agent. The robot-handling mcp server must run only locally.

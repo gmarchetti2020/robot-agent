@@ -1,0 +1,6 @@
+schema_version: 1.0.0
+project_type: adk
+agent_directory: app
+deployment_target: none
+model: gemini-3.7-flash
+

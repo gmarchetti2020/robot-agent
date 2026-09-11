@@ -216,3 +216,30 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Environment and secrets
+.env
+.env*
+*.env
+*.pem
+*.key
+*secret*
+*credential*
+
+# Third-party heavy builds
+librealsense/
+
+# Local agent runtime state & session databases
+app/.adk/
+.google-agents-cli/
+
+# Execution outputs, logs, and video captures
+outputs/
+logs/
+*.log
+*.mp4
+
+# IDE & OS files
+.DS_Store
+.vscode/
+
