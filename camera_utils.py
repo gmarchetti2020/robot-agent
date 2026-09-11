@@ -23,10 +23,22 @@ CONFIG_FILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cam
 DEFAULT_CAMERA_CONFIG: Dict[str, Any] = {
     "workspace_camera_index": 0,
     "gripper_camera_index": 1,
-    "fps": 20,
+    "fps": 30,
     "width": 640,
     "height": 480,
     "video_output_dir": "outputs",
+    # Per-camera capture settings (override the global width/height/fps above).
+    # Camera 0 (workspace) defaults to Full HD; camera 1 (gripper) to 640x480.
+    "workspace_camera": {
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+    },
+    "gripper_camera": {
+        "width": 640,
+        "height": 480,
+        "fps": 30,
+    },
 }
 
 
@@ -90,6 +102,33 @@ def get_workspace_camera_index() -> int:
 def get_gripper_camera_index() -> int:
     """Returns the configured index for the robot gripper camera (default 1)."""
     return int(get_camera_config().get("gripper_camera_index", 1))
+
+
+def _camera_settings(section_key: str) -> Dict[str, int]:
+    """
+    Returns the (width, height, fps) capture settings for a named camera section
+    ('workspace_camera' or 'gripper_camera'), falling back to the global
+    width/height/fps values when a per-camera section or field is missing.
+    """
+    cfg = get_camera_config()
+    section = cfg.get(section_key) or {}
+    if not isinstance(section, dict):
+        section = {}
+    width = int(section.get("width", cfg.get("width", 640)))
+    height = int(section.get("height", cfg.get("height", 480)))
+    raw_fps = section.get("fps", cfg.get("fps", 30))
+    fps = int(round(raw_fps)) if isinstance(raw_fps, float) else int(raw_fps)
+    return {"width": width, "height": height, "fps": fps}
+
+
+def get_workspace_camera_settings() -> Dict[str, int]:
+    """Capture settings for the workspace camera (Camera 0). Defaults to Full HD 30fps."""
+    return _camera_settings("workspace_camera")
+
+
+def get_gripper_camera_settings() -> Dict[str, int]:
+    """Capture settings for the gripper camera (Camera 1). Defaults to 640x480 30fps."""
+    return _camera_settings("gripper_camera")
 
 
 # Standard OpenCV camera indices (resolved from configuration)
@@ -195,39 +234,55 @@ def capture_camera_frame(
 
 def capture_workspace_frame(
     warmup_frames: int = 3,
-    width: int = 640,
-    height: int = 480,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    fps: Optional[int] = None,
 ) -> Tuple[bool, Optional[Image.Image], Optional[bytes]]:
-    """Captures a snapshot from OpenCV Workspace Camera (default index 0) overlooking the table."""
+    """
+    Captures a snapshot from OpenCV Workspace Camera (default index 0) overlooking the table.
+    Uses the per-camera 'workspace_camera' settings (default Full HD 1920x1080 @ 30fps)
+    unless explicit width/height/fps overrides are provided.
+    """
+    s = get_workspace_camera_settings()
     return capture_camera_frame(
         camera_index=get_workspace_camera_index(),
         warmup_frames=warmup_frames,
-        width=width,
-        height=height,
+        width=width if width is not None else s["width"],
+        height=height if height is not None else s["height"],
+        fps=fps if fps is not None else s["fps"],
     )
 
 
 def capture_gripper_frame(
     warmup_frames: int = 3,
-    width: int = 640,
-    height: int = 480,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    fps: Optional[int] = None,
 ) -> Tuple[bool, Optional[Image.Image], Optional[bytes]]:
-    """Captures a snapshot from OpenCV Gripper Camera (default index 1) mounted on the robot gripper."""
+    """
+    Captures a snapshot from OpenCV Gripper Camera (default index 1) mounted on the robot gripper.
+    Uses the per-camera 'gripper_camera' settings (default 640x480 @ 30fps) unless
+    explicit width/height/fps overrides are provided.
+    """
+    s = get_gripper_camera_settings()
     return capture_camera_frame(
         camera_index=get_gripper_camera_index(),
         warmup_frames=warmup_frames,
-        width=width,
-        height=height,
+        width=width if width is not None else s["width"],
+        height=height if height is not None else s["height"],
+        fps=fps if fps is not None else s["fps"],
     )
 
 
 def capture_dual_camera_frames(
     warmup_frames: int = 3,
-    width: int = 640,
-    height: int = 480,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
 ) -> Tuple[Tuple[bool, Optional[Image.Image], Optional[bytes]], Tuple[bool, Optional[Image.Image], Optional[bytes]]]:
     """
     Captures snapshots from both OpenCV Workspace Camera and OpenCV Gripper Camera.
+    Each camera uses its own per-camera settings (workspace = Full HD, gripper = 640x480)
+    unless explicit width/height overrides are provided.
     Returns ((ws_ok, ws_img, ws_jpeg), (grip_ok, grip_img, grip_jpeg)).
     """
     frame_workspace = capture_workspace_frame(warmup_frames=warmup_frames, width=width, height=height)

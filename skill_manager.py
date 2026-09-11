@@ -144,10 +144,14 @@ class SkillManager:
         instructions: str,
         steps: List[Dict[str, Any]],
         metadata: Optional[Dict[str, Any]] = None,
+        execution: Optional[Dict[str, Any]] = None,
     ) -> Path:
         """
         Saves a newly generated skill to the skills directory.
         Creates SKILL.md and skill.json.
+
+        `execution` is an optional top-level block controlling runtime behavior
+        (e.g. gripper-as-probe, hold_grip, auto pickup/putback).
         """
         skill_dir = self.get_skill_dir(skill_name)
         skill_dir.mkdir(parents=True, exist_ok=True)
@@ -172,9 +176,11 @@ description: {description}
         skill_json_data = {
             "name": skill_name,
             "description": description,
-            "steps": steps,
-            "metadata": metadata or {},
         }
+        if execution:
+            skill_json_data["execution"] = execution
+        skill_json_data["steps"] = steps
+        skill_json_data["metadata"] = metadata or {}
         skill_json_path = skill_dir / "skill.json"
         skill_json_path.write_text(json.dumps(skill_json_data, indent=2), encoding="utf-8")
         logger.info(f"Saved skill.json for '{skill_name}' at {skill_json_path}")

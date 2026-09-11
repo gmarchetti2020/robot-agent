@@ -52,6 +52,12 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 
+# Maximum run time (seconds) for EACH STEP of a learned multi-step skill (e.g. an
+# ultrasound scan) before it is forced to finish — unless the step settles (completes)
+# earlier. Matches the sequence step cap on the MCP server. Auto pickup/putback steps
+# are excepted (they use the default duration so grasping/placing is not cut short).
+SKILL_STEP_MAX_DURATION_S = 60.0
+
 
 class ActionValidation(BaseModel):
     is_robot_command: bool = Field(
@@ -385,7 +391,8 @@ class RobotAgent:
             )
 
     async def execute_on_mcp_server(
-        self, command: str, return_to_rest: bool = True, hold_grip: bool = False
+        self, command: str, return_to_rest: bool = True, hold_grip: bool = False,
+        grip_already_held: bool = False, duration_seconds: Optional[float] = None,
     ) -> str:
         """
         Dispatches the validated command to the existing running LeRobot MCP Server via SSE.
@@ -396,6 +403,12 @@ class RobotAgent:
             return_to_rest: Whether to return to rest position upon completion. Defaults to True.
             hold_grip: For tool-holding skills, keep the gripper closed on the held tool across
                        steps so it is never dropped. Defaults to False.
+            grip_already_held: With hold_grip, whether the tool is already grasped (clamp
+                       immediately) vs. must still be grasped (clamp engages on grasp; the
+                       gripper stays free to open). Defaults to False.
+            duration_seconds: Optional maximum run time (seconds) for this command before it is
+                       forced to finish (unless it settles earlier). If None, the MCP server's
+                       default (120s) is used.
 
         Returns:
             'success', 'timeout', or 'fail: <reason>'
@@ -430,15 +443,20 @@ class RobotAgent:
                     else:
                         logger.info(
                             f"Invoking execute_robot_task tool with command: '{command}', "
-                            f"return_to_rest: {return_to_rest}, hold_grip: {hold_grip}..."
+                            f"return_to_rest: {return_to_rest}, hold_grip: {hold_grip}, "
+                            f"grip_already_held: {grip_already_held}, duration_seconds: {duration_seconds}..."
                         )
+                        exec_args = {
+                            "command": command,
+                            "return_to_rest": return_to_rest,
+                            "hold_grip": hold_grip,
+                            "grip_already_held": grip_already_held,
+                        }
+                        if duration_seconds is not None:
+                            exec_args["duration_seconds"] = float(duration_seconds)
                         tool_result = await session.call_tool(
                             name="execute_robot_task",
-                            arguments={
-                                "command": command,
-                                "return_to_rest": return_to_rest,
-                                "hold_grip": hold_grip,
-                            },
+                            arguments=exec_args,
                         )
 
                     if tool_result.content:
@@ -1434,10 +1452,16 @@ class RobotAgent:
                 "steps_executed": [],
             }
 
-        # Resolve the appearance-only descriptor for MolmoAct2. Gemini reads the label
-        # and identifies the brand; MolmoAct2 cannot read text, so we translate that
-        # brand into a visual descriptor (color/shape/cap) used to ground the command.
-        target_descriptor = self._resolve_molmo_descriptor(skill_data, target_medicine)
+        # Resolve the appearance-only descriptor for MolmoAct2. This ONLY applies to
+        # appearance-grounded skills that define `metadata.visual_descriptors` (e.g.
+        # read-medicine-labels). For other skills (e.g. ultrasound_scan, where the gripper
+        # itself is the probe), there is no target object to ground, so the step commands
+        # are dispatched verbatim.
+        has_visual_descriptors = bool(skill_data.get("metadata", {}).get("visual_descriptors"))
+        target_descriptor = (
+            self._resolve_molmo_descriptor(skill_data, target_medicine)
+            if has_visual_descriptors else ""
+        )
 
         # Single-command mode: some appearance-grounded skills (e.g. read-medicine-labels)
         # must issue exactly ONE consolidated instruction to MolmoAct2 rather than a
@@ -1469,22 +1493,39 @@ class RobotAgent:
         #    a pickup step so the robot grasps the tool first.
         #  - After the final scan step, append a putback step so the tool is placed back
         #    down and released.
+        # IMPORTANT: MolmoAct2 and the gripper-camera grasp check ground on VISUAL
+        # APPEARANCE, not the tool's clinical name. `tool_descriptor` describes the
+        # physical object to grasp (e.g. "the small white adapter" standing in for a real
+        # ultrasound probe), so no real probe is needed.
         steps = list(steps)  # copy so we can augment without mutating the loaded skill
+        tool_descriptor = execution_cfg.get("tool_descriptor") or ""
         tool_name = execution_cfg.get("requires_tool") or execution_cfg.get("tool_check_item") or ""
+        # What the gripper-camera grasp check and command fallbacks refer to: prefer the
+        # physical appearance descriptor so a fake/stand-in tool is recognized.
+        grasp_ref = execution_cfg.get("tool_check_item") or tool_descriptor or tool_name or "the tool"
+        cmd_ref = tool_descriptor or tool_name or "tool"
         appended_putback = False
+        # Whether the tool is currently held at the START of the (first scan) step.
+        # Determined by the gripper-camera check; used to tell the controller whether to
+        # clamp immediately (already held) or engage the clamp on grasp (must pick up).
+        tool_held_at_start = True  # if no auto_pickup, assume the skill expects it held
         if hold_grip:
             auto_pickup = bool(execution_cfg.get("auto_pickup"))
             auto_putback = bool(execution_cfg.get("auto_putback"))
 
             if auto_pickup:
-                already_holding = self.is_holding_tool(execution_cfg.get("tool_check_item") or tool_name)
+                already_holding = self.is_holding_tool(grasp_ref)
+                tool_held_at_start = bool(already_holding)
                 if already_holding:
                     logger.info(
-                        f"Robot is already holding '{tool_name or 'the tool'}'; skipping auto-pickup step."
+                        f"Robot is already holding '{grasp_ref}'; skipping auto-pickup step."
                     )
                 else:
-                    pickup_cmd = execution_cfg.get("pickup_command") or f"Pick up the {tool_name or 'tool'}."
-                    logger.info(f"Robot is NOT holding '{tool_name or 'the tool'}'; prepending pickup step: '{pickup_cmd}'")
+                    # The pickup is the FIRST instruction. Use explicit "pick up and hold"
+                    # phrasing so MolmoAct2 keeps grasping the tool instead of releasing it
+                    # (a plain "pick up" can be interpreted as pick-and-place / hand-over).
+                    pickup_cmd = execution_cfg.get("pickup_command") or f"Pick up and hold {cmd_ref}."
+                    logger.info(f"Robot is NOT holding '{grasp_ref}'; prepending pickup step: '{pickup_cmd}'")
                     steps.insert(0, {
                         "step_number": 0,
                         "action_command": pickup_cmd,
@@ -1493,7 +1534,7 @@ class RobotAgent:
                     })
 
             if auto_putback:
-                putback_cmd = execution_cfg.get("putback_command") or f"Place the {tool_name or 'tool'} back down and release it."
+                putback_cmd = execution_cfg.get("putback_command") or f"Place {cmd_ref} back down on the table and release it."
                 logger.info(f"Appending putback step after skill completion: '{putback_cmd}'")
                 steps.append({
                     "step_number": 999,
@@ -1502,6 +1543,20 @@ class RobotAgent:
                     "_auto_tool_step": "putback",
                 })
                 appended_putback = True
+
+        # Optional preparatory step (independent of hold_grip): prepend a setup instruction
+        # such as opening the gripper slightly before the first scan step. Used when NO tool
+        # is held (no probe/block) — the robot just gets its gripper ready and performs the
+        # motions. This step never clamps and never returns to rest mid-sequence.
+        prep_cmd = execution_cfg.get("prep_command")
+        if prep_cmd:
+            logger.info(f"Prepending preparatory step: '{prep_cmd}'")
+            steps.insert(0, {
+                "step_number": -1,
+                "action_command": prep_cmd,
+                "molmo_instruction": prep_cmd,
+                "_auto_tool_step": "prep",
+            })
 
         logger.info(
             f"Executing learned skill '{skill_name}' with {len(steps)} steps "
@@ -1513,23 +1568,46 @@ class RobotAgent:
         for step_idx, step in enumerate(steps):
             step_num = step.get("step_number", len(executed_steps) + 1)
             action_cmd = step.get("action_command", "")
-            auto_tool_step = step.get("_auto_tool_step")  # 'pickup', 'putback', or None
+            auto_tool_step = step.get("_auto_tool_step")  # 'prep', 'pickup', 'putback', or None
+            is_prep = (auto_tool_step == "prep")
+            is_pickup = (auto_tool_step == "pickup")
             is_putback = (auto_tool_step == "putback")
-            # Auto pickup/putback steps are dispatched verbatim (they reference the tool by
-            # name and must NOT be rewritten with a medicine bottle descriptor). Other steps
-            # get appearance-grounded for MolmoAct2.
+            # Auto prep/pickup/putback steps are dispatched verbatim (they reference the tool
+            # or gripper directly and must NOT be rewritten with a medicine bottle descriptor).
+            # Other steps get appearance-grounded for MolmoAct2.
             if auto_tool_step:
                 molmo_cmd = step.get("molmo_instruction") or action_cmd
             else:
                 molmo_cmd = self._build_molmo_instruction(step, skill_data, target_descriptor)
             is_last_step = (step_idx == len(steps) - 1)
-            # For tool-holding skills, keep the grip clamped and do NOT return to rest —
-            # EXCEPT on the putback step, which must RELEASE the tool and return to rest.
-            step_hold_grip = hold_grip and not is_putback
+            # Grip clamp policy:
+            #  - PREP step (e.g. "open the gripper slightly"): never clamp — it just prepares
+            #    the gripper. No tool is held.
+            #  - PICKUP step: hold_grip=True, grip_already_held=False. The controller keeps
+            #    the gripper FREE (so it can open to grasp even if resting closed), then
+            #    ENGAGES the clamp the instant a grasp is detected — so the policy cannot
+            #    reopen and drop the tool (which "pick up" would otherwise do). The clamp
+            #    then persists across the subsequent scan steps.
+            #  - SCAN steps: hold_grip=True, grip_already_held=True -> clamp immediately (tool
+            #    already grasped), so the held tool is never dropped.
+            #  - PUTBACK step: hold_grip=False -> the gripper must open to release the tool.
+            step_hold_grip = hold_grip and not is_putback and not is_prep
+            # The tool is already held for any hold_grip step that is NOT the pickup step:
+            # either it started held (no pickup step was added) or the pickup step already
+            # grasped it. The pickup step itself must first grasp, so grip_already_held=False.
+            step_grip_already_held = step_hold_grip and not is_pickup
             step_return_to_rest = is_putback or (is_last_step and not hold_grip)
+            # Cap each SCAN step of a multi-step skill at SKILL_STEP_MAX_DURATION_S (60s)
+            # unless it settles earlier. Auto pickup/putback/prep steps are NOT capped
+            # (grasping/placing the tool must not be cut short).
+            step_duration = (
+                SKILL_STEP_MAX_DURATION_S if (len(steps) > 1 and not auto_tool_step) else None
+            )
             logger.info(
                 f"Executing skill '{skill_name}' Step {step_num}/{len(steps)}: '{action_cmd}' "
                 f"-> MolmoAct2: '{molmo_cmd}' (return_to_rest={step_return_to_rest}, hold_grip={step_hold_grip}"
+                + f", grip_already_held={step_grip_already_held}"
+                + (f", max_duration={step_duration}s" if step_duration else "")
                 + (", auto=" + auto_tool_step if auto_tool_step else "") + ")"
             )
 
@@ -1565,10 +1643,15 @@ class RobotAgent:
 
             # Dispatch the appearance-grounded MolmoAct2 instruction to the MCP server.
             # For tool-holding skills, keep the gripper clamped closed on every step and
-            # never return to rest (so the probe is not dropped). The putback step is the
-            # exception: it releases the grip and returns to rest to set the tool down.
+            # never return to rest (so the probe is not dropped). The pickup step keeps the
+            # gripper free until grasp (grip_already_held=False); the putback step releases
+            # the grip and returns to rest to set the tool down.
             exec_status = await self.execute_on_mcp_server(
-                molmo_cmd, return_to_rest=step_return_to_rest, hold_grip=step_hold_grip
+                molmo_cmd,
+                return_to_rest=step_return_to_rest,
+                hold_grip=step_hold_grip,
+                grip_already_held=step_grip_already_held,
+                duration_seconds=step_duration,
             )
             if exec_status != "success":
                 logger.error(f"Skill step {step_num} failed on MCP server: {exec_status}")

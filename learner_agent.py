@@ -56,12 +56,30 @@ class ProbeMovementDescription(BaseModel):
 class RobotStep(BaseModel):
     step_number: int = Field(description="Sequential step number starting from 1.")
     action_command: str = Field(
-        description="Precise natural language command for the robot policy (e.g. 'Move the probe from the wrist to the elbow of the arm')."
+        description=(
+            "A SINGLE, SHORT robot command in PLAIN EVERYDAY LANGUAGE that the MolmoAct2 "
+            "vision-language-action policy can understand. MolmoAct2 does NOT understand "
+            "clinical/anatomical terms. STRICT RULES: "
+            "(1) The robot HOLDS the ultrasound probe. Always refer to moving 'the probe'. "
+            "(2) Use only common words for locations: e.g. 'inner side of the forearm', "
+            "'near the wrist', 'toward the elbow', 'thumb side', 'little-finger side', "
+            "'front of the wrist'. "
+            "(3) FORBIDDEN terms (never use): volar, dorsal, distal, proximal, radial, ulnar, "
+            "medial, lateral, pisiform, scaphoid, carpal tunnel, Guyon, flexor, retinaculum, "
+            "median nerve, wrist crease, anatomical, transverse, longitudinal. "
+            "(4) One action per step, under 30 words. "
+            "Examples: 'Lower the probe onto the inner side of the forearm near the wrist', "
+            "'Slide the probe up the middle of the forearm toward the elbow', "
+            "'Tilt the probe slightly toward the elbow', "
+            "'Slide the probe across the wrist from the thumb side to the little-finger side'."
+        )
     )
-    description: str = Field(description="Detailed explanation of what the robot does during this step.")
+    description: str = Field(
+        description="Detailed clinical explanation of what the robot does during this step (documentation only; NOT sent to the robot)."
+    )
     target_landmarks: List[str] = Field(
         default_factory=list,
-        description="Physical objects and body landmarks relevant to this step (e.g. ['ultrasound probe', 'wrist', 'elbow', 'arm']).",
+        description="Physical objects and body landmarks in plain words relevant to this step (e.g. ['probe', 'wrist', 'elbow', 'arm']).",
     )
     expected_outcome: str = Field(description="Observable visual outcome after completing this step.")
     estimated_duration_seconds: float = Field(
@@ -84,7 +102,7 @@ class DecomposedUltrasoundScan(BaseModel):
     )
     required_objects: List[str] = Field(
         default_factory=lambda: ["ultrasound probe", "arm"],
-        description="List of physical objects and landmarks required to be visible on camera 0.",
+        description="List of physical objects and landmarks (in plain words) required to be visible on camera 0 (e.g. 'ultrasound probe', 'arm').",
     )
     safety_precautions: List[str] = Field(
         default_factory=list,
@@ -96,23 +114,33 @@ LEARNER_SYSTEM_INSTRUCTION = """
 You are an expert Roboticist and Clinical Ultrasound Specialist.
 Your task is to watch a video of a human operator performing an ultrasound examination (such as on a patient's arm or limb), analyze the probe handling, and decompose the movement into a safe, reliable sequence of physical commands for an autonomous SO-101 robotic arm running a MolmoAct2 policy.
 
-Follow these strict guidelines:
-1. Describe the human probe handling in detail:
-   - Initial contact point (e.g. placement at the wrist)
-   - Continuous scanning trajectory along the anatomical structure (e.g. gliding smoothly from wrist to elbow)
-   - Rotations, tilting, and cross-sectional sweeps (e.g. rotating 10 degrees to the right, back to center, then 10 degrees to the left for transverse/longitudinal views)
-   - Retraction or return trajectory (e.g. gliding smoothly back to the wrist)
-2. Decompose the motion into discrete, executable robot steps:
-   - Example sequence:
-     * Step 1: Move the probe from the wrist to the elbow of the arm
-     * Step 2: Rotate the probe 10 degrees to the right, then back, then 10 degrees to the left
-     * Step 3: Move the probe back to the wrist
-   - Keep action commands clear, concise, and executable by a robotic manipulator.
-3. Prioritize Patient Safety (Asimov's First Law):
-   - Never apply excessive downward force.
-   - Maintain constant gentle contact.
-   - Stop immediately if unexpected resistance is encountered.
-4. Output must conform strictly to the specified JSON schema.
+CRITICAL — TWO DIFFERENT AUDIENCES:
+- The `probe_movement` analysis and each step's `description` are DOCUMENTATION for humans: keep the full clinical/anatomical detail there.
+- Each step's `action_command` is sent DIRECTLY to the MolmoAct2 robot policy, which does NOT understand clinical or anatomical terms and grounds only on visual appearance and common language.
+
+STRICT RULES FOR EVERY `action_command`:
+1. The robot HOLDS the ultrasound probe and moves it along the arm. Always say "the probe" (never "the transducer"). The robot picks up and holds the probe automatically before the scan and puts it back after — your steps only need to move the probe.
+2. Use ONLY plain, everyday words. Translate anatomy to common locations, for example:
+   - volar/palmar/anterior forearm -> "inner side of the forearm"
+   - dorsal/posterior forearm -> "back of the forearm"
+   - distal (near wrist) -> "near the wrist";  proximal (near elbow) -> "toward the elbow"
+   - radial side -> "thumb side";  ulnar side -> "little-finger side"
+   - wrist crease / carpal tunnel -> "front of the wrist"
+   - "rotate 10 degrees clockwise/counter-clockwise" -> "tilt the probe slightly"
+3. FORBIDDEN in action_command (never use): volar, dorsal, palmar, distal, proximal, radial, ulnar, medial, lateral, anterior, posterior, pisiform, scaphoid, hamate, carpal tunnel, Guyon, flexor, extensor, retinaculum, tendon, median nerve, ulnar nerve, wrist crease, transverse, longitudinal, anisotropy, fascial, transducer, acoustic.
+4. One action per step, a single short sentence under 30 words.
+5. Do NOT include a pick-up or put-down step for the probe — that is handled automatically. Your steps should only describe moving the probe over the arm.
+
+EXAMPLE decomposition (action_command values only):
+  * Step 1: "Lower the probe onto the inner side of the forearm near the wrist"
+  * Step 2: "Slide the probe across the wrist from the thumb side to the little-finger side"
+  * Step 3: "Slide the probe up the middle of the forearm toward the elbow"
+  * Step 4: "Tilt the probe slightly toward the elbow"
+  * Step 5: "Slide the probe back to the forearm near the wrist and lift it straight up off the arm"
+
+Prioritize Patient Safety (Asimov's First Law): never apply excessive downward force; maintain constant gentle contact; stop immediately if unexpected resistance is encountered.
+
+Output must conform strictly to the specified JSON schema.
 """
 
 
@@ -349,6 +377,28 @@ The following objects and landmarks must be clearly detected in Camera 0 before 
             "thinking_level": "HIGH",
         }
 
+        # Runtime execution config: the robot HOLDS the ultrasound probe throughout the
+        # scan. It automatically picks up and holds the probe before the first step (if not
+        # already holding it) and puts it back after the last step. The grip is clamped
+        # closed on grasp so the probe is never dropped between steps. Step commands are in
+        # plain everyday language for MolmoAct2.
+        execution = {
+            "hold_grip": True,
+            "requires_tool": "ultrasound probe",
+            "tool_descriptor": "the probe",
+            "auto_pickup": True,
+            "auto_putback": True,
+            "pickup_command": "Pick up and hold the probe.",
+            "putback_command": "Put the probe back down on the table and let go of it.",
+            "tool_check_item": "the probe",
+            "hold_grip_note": (
+                "The robot holds the ultrasound probe throughout ALL scan steps. It auto-picks up "
+                "the probe first (if not already holding it) and auto-puts it back at the end. The "
+                "gripper is clamped closed on grasp so the probe is never dropped between steps. "
+                "Step commands are in plain everyday language for MolmoAct2 (no clinical terms)."
+            ),
+        }
+
         # Save skill to skills directory
         skill_dir = self.skill_manager.save_skill(
             skill_name=skill_name,
@@ -356,6 +406,7 @@ The following objects and landmarks must be clearly detected in Camera 0 before 
             instructions=instructions,
             steps=steps_data,
             metadata=metadata,
+            execution=execution,
         )
 
         logger.info(f"Successfully learned skill '{skill_name}' from {source_type} and saved to {skill_dir}")

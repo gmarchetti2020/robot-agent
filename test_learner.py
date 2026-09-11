@@ -237,6 +237,33 @@ class TestLearnerAgentMock(unittest.TestCase):
             self.assertEqual(loaded["metadata"]["source_type"], "local_video")
             self.assertEqual(loaded["metadata"]["local_path"], str(sample_mp4))
 
+            # Learner-produced skills must be MolmoAct2-ready: gripper-as-probe execution
+            # block (no probe, no pickup/putback, no grip clamp).
+            # Learner-produced skills hold the ultrasound PROBE: tool-holding execution
+            # block with auto pickup/putback (no gripper-as-probe).
+            execution = loaded.get("execution", {})
+            self.assertTrue(execution.get("hold_grip"), "Learner skill must set execution.hold_grip")
+            self.assertTrue(execution.get("auto_pickup"))
+            self.assertTrue(execution.get("auto_putback"))
+            self.assertEqual(execution.get("tool_descriptor"), "the probe")
+            self.assertNotIn("gripper_is_probe", execution)
+
+    def test_learner_system_instruction_mandates_plain_language(self):
+        """The learner system instruction must require plain, MolmoAct2-friendly language,
+        forbid clinical terms in the action commands, and refer to moving 'the probe'."""
+        from learner_agent import LEARNER_SYSTEM_INSTRUCTION, RobotStep
+        instr = LEARNER_SYSTEM_INSTRUCTION.lower()
+        self.assertIn("the probe", instr)
+        self.assertIn("does not understand clinical", instr)
+        self.assertIn("forbidden", instr)
+        # A few representative forbidden clinical terms must be listed.
+        for term in ("volar", "distal", "radial", "ulnar", "carpal tunnel"):
+            self.assertIn(term, instr)
+        # The action_command schema field must instruct plain language + the probe.
+        field_desc = RobotStep.model_fields["action_command"].description.lower()
+        self.assertIn("plain everyday language", field_desc)
+        self.assertIn("the probe", field_desc)
+
     def test_local_video_file_not_found(self):
         """LearnerAgent raises FileNotFoundError when local file does not exist."""
         non_existent = self.temp_dir / "does_not_exist.mp4"

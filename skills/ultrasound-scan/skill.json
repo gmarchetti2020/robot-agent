@@ -3,20 +3,20 @@
   "description": "Decomposes the clinical ultrasound protocol for evaluating the distal forearm flexors, median nerve, carpal tunnel, and Guyon's canal into discrete, executable trajectories for an SO-101 robotic arm.",
   "execution": {
     "hold_grip": true,
-    "hold_grip_note": "This skill holds the ultrasound probe throughout ALL steps. The gripper MUST remain closed on the probe across step transitions and must NOT be released until an explicit removal/release instruction. The robot controller clamps the gripper closed between steps so the probe is never dropped, and single-object pick-and-place completion detection is disabled for this skill.",
     "requires_tool": "ultrasound probe",
+    "tool_descriptor": "the probe",
     "auto_pickup": true,
     "auto_putback": true,
-    "pickup_command": "Pick up the ultrasound probe.",
-    "putback_command": "Place the ultrasound probe back down on the table and release it.",
-    "tool_check_item": "ultrasound probe",
-    "auto_tool_note": "Before the first scan step, the robot checks (via the gripper camera) whether it is already holding the ultrasound probe. If NOT, a pickup step is prepended to grasp the probe. After the final scan step, a putback step is appended to place the probe back down and release it."
+    "pickup_command": "Pick up and hold the probe.",
+    "putback_command": "Put the probe back down on the table and let go of it.",
+    "tool_check_item": "the probe",
+    "hold_grip_note": "The robot holds the ultrasound probe throughout ALL scan steps. Before the first scan step the robot checks (via the gripper camera) whether it is already holding the probe; if not, a 'Pick up and hold the probe.' step is prepended. The controller clamps the gripper closed the instant a grasp is detected so the probe is never dropped between steps. After the last scan step, a 'Put the probe back down...' step is appended to release it. Step commands stay in plain everyday language for MolmoAct2."
   },
   "steps": [
     {
       "step_number": 1,
-      "action_command": "Place the probe transversely onto the volar distal forearm proximal to the wrist",
-      "description": "Align the probe in transverse orientation perpendicular to the forearm axis and lower it onto the acoustic gel at the distal volar forearm until gentle skin contact (2-3 N) is established.",
+      "action_command": "Lower the probe onto the inner side of the forearm just above the wrist",
+      "description": "Bring the probe down onto the distal volar forearm, transverse to the forearm axis, until gentle skin contact (2-3 N) is established.",
       "target_landmarks": [
         "ultrasound probe",
         "volar distal forearm",
@@ -29,8 +29,8 @@
     },
     {
       "step_number": 2,
-      "action_command": "Glide the probe laterally toward the radial border of the wrist, then medially across to the ulnar border",
-      "description": "Maintain constant gentle contact pressure while translating the probe radially to visualize the palmaris longus and flexor carpi radialis, followed by a continuous transverse translation toward the ulnar border to visualize flexor carpi ulnaris.",
+      "action_command": "Slide the probe across the wrist from the thumb side to the little-finger side",
+      "description": "Maintain constant gentle contact pressure while translating the probe radially to visualize the palmaris longus and flexor carpi radialis, then continuously across toward the ulnar border to visualize flexor carpi ulnaris.",
       "target_landmarks": [
         "ultrasound probe",
         "radial wrist border",
@@ -42,7 +42,7 @@
     },
     {
       "step_number": 3,
-      "action_command": "Glide the probe proximally 4 cm along the midline of the forearm",
+      "action_command": "Slide the probe up the middle of the forearm toward the elbow about 4 centimeters",
       "description": "Translate the probe proximally along the forearm midline to locate the median nerve descending into the fascial plane between the superficial and deep flexor muscle bellies.",
       "target_landmarks": [
         "ultrasound probe",
@@ -55,7 +55,7 @@
     },
     {
       "step_number": 4,
-      "action_command": "Tilt the probe 10 degrees proximally and then 10 degrees distally",
+      "action_command": "Tilt the probe slightly toward the elbow",
       "description": "Perform gentle angular rocking of the probe along the long axis of the forearm to ensure acoustic beam perpendicularity and eliminate tendon and nerve anisotropy.",
       "target_landmarks": [
         "ultrasound probe",
@@ -67,7 +67,7 @@
     },
     {
       "step_number": 5,
-      "action_command": "Glide the probe distally along the forearm midline into the carpal tunnel across the wrist crease",
+      "action_command": "Slide the probe down onto the front of the wrist",
       "description": "Move the probe slowly and continuously distally across the proximal wrist crease and over the carpal tunnel inlet, between the scaphoid and pisiform, maintaining light coupling pressure.",
       "target_landmarks": [
         "ultrasound probe",
@@ -82,7 +82,7 @@
     },
     {
       "step_number": 6,
-      "action_command": "Translate the probe 1 cm ulnar-ward over the pisiform and Guyon canal with feather-light contact pressure",
+      "action_command": "Move the probe a little toward the little-finger side of the wrist with very light pressure",
       "description": "Shift the probe medially toward the ulnar border at the level of the pisiform, maintaining ultra-light contact pressure to avoid compressive collapse of vascular lumens.",
       "target_landmarks": [
         "ultrasound probe",
@@ -96,7 +96,7 @@
     },
     {
       "step_number": 7,
-      "action_command": "Glide the probe back to the distal forearm and gently lift off vertically",
+      "action_command": "Slide the probe back to the forearm near the wrist and lift it straight up off the arm",
       "description": "Translate the probe smoothly proximally back across the wrist crease to the distal forearm, then retract vertically away from the patient's arm to complete the examination.",
       "target_landmarks": [
         "ultrasound probe",
@@ -121,7 +121,7 @@
       "safety_and_pressure_notes": "Maintains minimal contact pressure (approx. 2 to 4 N) to avoid collapsing superficial wrist veins and compressing the ulnar neurovascular bundle in Guyon's canal. Force feedback must trigger an immediate safety halt if contact force exceeds 5 N."
     },
     "required_objects": [
-      "ultrasound probe with acoustic gel",
+      "ultrasound probe or white block stand-in (see execution.tool_descriptor)",
       "patient arm (volar surface exposed and supinated)",
       "wrist crease landmark",
       "distal forearm landmark",

@@ -122,6 +122,10 @@ GRIPPER_JOINT_NAME = "gripper"
 # to finish. Completion is normally detected earlier via the grasp->settle cycle;
 # this cap ensures the policy cannot free-run and sweep up additional objects.
 SINGLE_TASK_MAX_DURATION_S = 30.0
+# Maximum time (seconds) EACH STEP OF A SEQUENCE (num_steps > 1) may run before it is
+# forced to finish, unless it settles (completes) earlier. Single, non-sequence tasks
+# are NOT affected by this cap.
+SEQUENCE_STEP_MAX_DURATION_S = 60.0
 # Minimum normalized gripper position change to register an open/close transition
 # when detecting a completed grasp cycle.
 GRIPPER_MOVE_THRESHOLD = 0.15
@@ -282,6 +286,19 @@ class RolloutController:
             logger.warning(f"Could not read gripper position for grip-hold: {e}")
         return None
 
+    def _gripper_is_closed(self) -> bool:
+        """
+        Best-effort check of whether the gripper is currently closed (grasping something).
+        SO-101 `gripper.pos` is a normalized 0-100 position where ~0 is fully closed and
+        ~100 is fully open. Returns True if the gripper appears substantially closed.
+        Defaults to False if unknown, so a hold_grip task will engage the clamp on grasp.
+        """
+        pos = self._read_gripper_position()
+        if pos is None:
+            return False
+        # Normalized 0-100: treat < 35 as "closed". (Higher = more open.)
+        return pos < 35.0
+
     def _install_grip_hold(self) -> None:
         """
         Clamps the gripper CLOSED at its current position for every action sent to the
@@ -321,6 +338,34 @@ class RolloutController:
         val = self._read_gripper_position()
         if val is not None:
             self._grip_hold_value = val
+
+    def _engage_grip_hold_at(self, closed_value: float) -> None:
+        """
+        Engages the gripper clamp at a specific CLOSED command value, installing the
+        send_action wrapper if needed. Used to lock the grip the instant a grasp is
+        detected during a tool-holding task, so the policy cannot subsequently reopen
+        the fingers (which would drop the held tool).
+        """
+        self._grip_hold_value = float(closed_value)
+        if self._orig_send_action is None:
+            robot = self.ctx.hardware.robot_wrapper
+            self._orig_send_action = robot.send_action
+            grip_keys = (f"{GRIPPER_JOINT_NAME}.pos", GRIPPER_JOINT_NAME, f"{GRIPPER_JOINT_NAME}.position")
+
+            def _clamped_send_action(action):
+                try:
+                    if self._grip_hold_active and self._grip_hold_value is not None and isinstance(action, dict):
+                        for gk in grip_keys:
+                            if gk in action:
+                                action[gk] = self._grip_hold_value
+                                break
+                except Exception as e:
+                    logger.warning(f"Grip-hold clamp error (sending unmodified action): {e}")
+                return self._orig_send_action(action)
+
+            robot.send_action = _clamped_send_action
+        self._grip_hold_active = True
+        logger.info(f"Grip-hold ENGAGED on grasp: clamping gripper closed at command value {self._grip_hold_value:.4f}.")
 
     def _remove_grip_hold(self) -> None:
         """Removes the gripper clamp, restoring normal action dispatch."""
@@ -471,10 +516,11 @@ class RolloutController:
     def execute_task(
         self,
         command: Union[str, List[str]],
-        duration_seconds: float = 120.0,
+        duration_seconds: float = 60.0,
         max_timeout_seconds: float = 300.0,
         return_to_rest: bool = True,
         hold_grip: bool = False,
+        grip_already_held: bool = False,
     ) -> str:
         """
         Executes a task command on the robot.
@@ -484,10 +530,14 @@ class RolloutController:
         carrying out the entire sequence continuously before returning to rest at the end.
 
         If `hold_grip` is True (e.g. tool-holding skills like an ultrasound scan), the
-        gripper is kept CLOSED on the held object across the entire sequence: the grip
-        is clamped so the policy cannot reopen it between steps, single-object
-        pick-and-place completion detection is disabled, and the arm does NOT open its
-        fingers until an explicit release/removal is requested.
+        gripper is kept CLOSED on the held object across the entire task. Whether the
+        clamp engages immediately or on grasp is decided by `grip_already_held`:
+          - grip_already_held=True: the tool is ALREADY grasped (e.g. a scan step after
+            pickup) -> clamp immediately so the tool is never dropped.
+          - grip_already_held=False: this task must first GRASP the tool (e.g. the pickup
+            step) -> keep the gripper FREE to open/close, then engage the clamp the instant
+            a grasp is detected. This ensures the gripper can open to grasp even if it was
+            resting closed.
 
         Returns immediately with 'success' as soon as the motion completes or target duration is reached.
 
@@ -544,11 +594,22 @@ class RolloutController:
                 control_interval = interpolator.get_control_interval(cfg.fps)
                 engine.resume()
 
-                # Tool-holding skills (hold_grip): clamp the gripper closed so the held
-                # tool/probe is not released between steps. The clamp stays active for the
-                # whole sequence and is removed only at the very end (or on explicit reset).
+                # Tool-holding skills (hold_grip): decide when to clamp based on whether the
+                # tool is ALREADY held (grip_already_held), as determined upstream by the
+                # agent's gripper-camera check — NOT a raw gripper-position guess (an empty
+                # gripper can rest closed, which must still be free to open and grasp).
+                #  - grip_already_held=True  -> clamp immediately (tool already in hand).
+                #  - grip_already_held=False -> keep gripper FREE; engage the clamp the instant
+                #    a grasp is detected, so the gripper can open to grasp even if resting closed.
                 if hold_grip:
-                    self._install_grip_hold()
+                    if grip_already_held:
+                        self._install_grip_hold()
+                        logger.info("hold_grip: tool already held -> clamp engaged immediately.")
+                    else:
+                        # Ensure no stale clamp blocks the gripper from opening to grasp.
+                        if self._grip_hold_active or self._orig_send_action is not None:
+                            self._remove_grip_hold()
+                        logger.info("hold_grip: tool not yet held -> gripper free; clamp engages automatically on grasp.")
                 else:
                     # A non-hold_grip task (e.g. an explicit put-back/release step) must be
                     # able to OPEN the gripper. If a grip clamp is lingering from a previous
@@ -605,6 +666,13 @@ class RolloutController:
                         # cannot free-run and sweep up extra objects. Completion is normally
                         # detected by the grasp->settle cycle below well before this cap.
                         step_target_duration = min(duration_seconds, remaining_timeout, SINGLE_TASK_MAX_DURATION_S)
+
+                    # Sequence steps (num_steps > 1) are additionally capped at
+                    # SEQUENCE_STEP_MAX_DURATION_S (1 minute) each — unless the step settles
+                    # (completes) earlier. Single, non-sequence tasks keep their own timing
+                    # and are NOT affected by this cap.
+                    if num_steps > 1:
+                        step_target_duration = min(step_target_duration, SEQUENCE_STEP_MAX_DURATION_S)
 
                     step_start_time = time.perf_counter()
                     prev_action = None
@@ -674,8 +742,14 @@ class RolloutController:
                                     if dev_from_open >= (1.0 - GRIPPER_MOVE_THRESHOLD):
                                         grasp_engaged = True
                                         logger.info(f"Step {step_idx + 1}: grasp detected (gripper closed).")
+                                        # For tool-holding tasks, ENGAGE the clamp now at the
+                                        # grasped-closed command value so the policy can never
+                                        # reopen the fingers and drop the tool afterwards.
+                                        if hold_grip and not self._grip_hold_active:
+                                            self._engage_grip_hold_at(gval)
                                 elif not grasp_released:
                                     # Release: gripper has returned close to the open reference.
+                                    # (Not applicable while the clamp is active for hold_grip.)
                                     if dev_from_open <= GRIPPER_MOVE_THRESHOLD:
                                         grasp_released = True
                                         logger.info(f"Step {step_idx + 1}: release detected (gripper reopened after grasp).")
@@ -869,9 +943,10 @@ controller = RolloutController()
 @mcp.tool()
 def execute_robot_task(
     command: str,
-    duration_seconds: float = 120.0,
+    duration_seconds: float = 60.0,
     return_to_rest: bool = True,
     hold_grip: bool = False,
+    grip_already_held: bool = False,
 ) -> str:
     """
     Executes a physical robot command on the so101_follower robot using the preloaded MolmoAct2 policy.
@@ -892,7 +967,7 @@ def execute_robot_task(
                  Special command 'stop-robot' will safely stop and disconnect the controller.
                  Special command 'reset-robot' will reset the robot arm to rest position.
                  Special command 'restart-robot' will reset, disconnect, offload, reload, and reconnect.
-        duration_seconds: Maximum planned task duration per step in seconds (defaults to 120.0s).
+        duration_seconds: Maximum planned task duration per step in seconds (defaults to 60.0s).
                           For single-object tasks the step also stops right after the pick-and-place
                           cycle completes and is capped to a short safety window; it does not wait
                           for the full duration. Collect-all tasks may use the full duration.
@@ -902,6 +977,10 @@ def execute_robot_task(
                    on the held tool/probe across all steps so it is never dropped between steps.
                    The tool is kept gripped (no return-to-rest, no release) until an explicit
                    reset/stop or release instruction. Defaults to False.
+        grip_already_held: Only meaningful with hold_grip=True. If True, the tool is already
+                   grasped and the clamp engages immediately. If False (e.g. a pickup step),
+                   the gripper stays free to open and grasp, and the clamp engages the instant
+                   a grasp is detected. Defaults to False.
 
     Returns:
         'success' if the action(s) completed as requested,
@@ -910,7 +989,8 @@ def execute_robot_task(
     """
     logger.info(
         f"Tool call execute_robot_task received with command: '{command}', "
-        f"duration_seconds: {duration_seconds}, return_to_rest: {return_to_rest}, hold_grip: {hold_grip}"
+        f"duration_seconds: {duration_seconds}, return_to_rest: {return_to_rest}, "
+        f"hold_grip: {hold_grip}, grip_already_held: {grip_already_held}"
     )
     result = controller.execute_task(
         command=command,
@@ -918,6 +998,7 @@ def execute_robot_task(
         max_timeout_seconds=300.0,
         return_to_rest=return_to_rest,
         hold_grip=hold_grip,
+        grip_already_held=grip_already_held,
     )
     if result is None:
         return "fail: Controller returned None"

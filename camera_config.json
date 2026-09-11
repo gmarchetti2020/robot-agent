@@ -3,5 +3,15 @@
   "gripper_camera_index": 1,
   "fps": 30,
   "width": 640,
-  "height": 480
+  "height": 480,
+  "workspace_camera": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30
+  },
+  "gripper_camera": {
+    "width": 640,
+    "height": 480,
+    "fps": 30
+  }
 }
